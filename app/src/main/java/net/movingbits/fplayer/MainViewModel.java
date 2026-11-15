@@ -9,6 +9,7 @@ import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.DocumentsContract;
 
 import androidx.annotation.NonNull;
 import androidx.lifecycle.AndroidViewModel;
@@ -30,6 +31,7 @@ public class MainViewModel extends AndroidViewModel {
     private final ExecutorService scanExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService metadataExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService coverExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService cacheExecutor = Executors.newSingleThreadExecutor();
 
     private static final int COVER_MAX_SIZE_PX = 512;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -53,6 +55,10 @@ public class MainViewModel extends AndroidViewModel {
     private final MutableLiveData<String> scanDirectory = new MutableLiveData<>(null);
     private final MutableLiveData<TreeNode> infoNode = new MutableLiveData<>(null);
     private final MutableLiveData<Cover> cover = new MutableLiveData<>(null);
+    /** The active profile's files from the cache, loaded at the start (see {@link #getCachedFiles()}). */
+    private final MutableLiveData<List<TreeNode>> cachedFiles = new MutableLiveData<>(null);
+    private String cachedProfileId;
+    private Set<String> cachedSelection;
 
     public MainViewModel(@NonNull final Application application) {
         super(application);
@@ -77,6 +83,9 @@ public class MainViewModel extends AndroidViewModel {
             Settings.setRoots(application, valid);
         }
 
+        if (!valid.isEmpty()) {
+            loadActiveCachedFiles();
+        }
         final ContentResolver resolver = application.getContentResolver();
         scanExecutor.execute(() -> profiles.removeMissingCurrentFiles(uri -> TreeScanner.exists(resolver, Uri.parse(uri))));
         for (Uri uri : valid) {
@@ -336,6 +345,78 @@ public class MainViewModel extends AndroidViewModel {
         return files;
     }
 
+    /**
+     * The files of a profile's selection as found by the last scan (see {@link ProfileStore#getPlaylist}),
+     * or {@code null} if there is no cache for this selection. The nodes have no parent. Blocking
+     * (may read the cache file) – do not call on the main thread.
+     */
+    static List<TreeNode> loadCachedFiles(final Context context, final String profileId, final Set<String> selection) {
+        final ProfileStore.CachedPlaylist cached = ProfileStore.get(context).getPlaylist(profileId, selection);
+        if (cached == null || cached.uris.isEmpty()) {
+            return null;
+        }
+        final List<Uri> roots = Settings.getRoots(context);
+        final List<TreeNode> files = new ArrayList<>(cached.uris.size());
+        for (int i = 0; i < cached.uris.size(); i++) {
+            final String uri = cached.uris.get(i);
+            final Uri treeUri = rootOf(roots, uri);
+            if (treeUri == null) {
+                return null; // base directory removed
+            }
+            final Uri documentUri = Uri.parse(uri);
+            files.add(new TreeNode(treeUri, documentUri, DocumentsContract.getDocumentId(documentUri),
+                    cached.names.get(i), false, null));
+        }
+        return files;
+    }
+
+    private static Uri rootOf(final List<Uri> roots, final String documentUri) {
+        for (Uri treeUri : roots) {
+            if (documentUri.startsWith(documentUriPrefix(treeUri))) {
+                return treeUri;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * While the tree is being scanned: the active profile's files from the cache, so that playback
+     * can start before the scan is finished. {@code null} if not scanning, not (yet) loaded, or if
+     * the selection or the profile has changed since.
+     */
+    List<TreeNode> getCachedFiles() {
+        final List<TreeNode> files = cachedFiles.getValue();
+        if (files == null || pendingScans == 0 || !isActiveProfileApplied()) {
+            return null;
+        }
+        final Profile active = profiles.getActive();
+        return active.id.equals(cachedProfileId) && active.copyOfSelection().equals(cachedSelection) ? files : null;
+    }
+
+    /** Set once the cached files of the active profile have been loaded at the start. */
+    LiveData<List<TreeNode>> getCachedFilesLoaded() {
+        return cachedFiles;
+    }
+
+    private void loadActiveCachedFiles() {
+        final Profile active = profiles.getActive();
+        final String profileId = active.id;
+        final Set<String> selection = active.copyOfSelection();
+        if (selection.isEmpty()) {
+            return;
+        }
+        cacheExecutor.execute(() -> {
+            final List<TreeNode> files = loadCachedFiles(getApplication(), profileId, selection);
+            if (files != null) {
+                mainHandler.post(() -> {
+                    cachedProfileId = profileId;
+                    cachedSelection = selection;
+                    cachedFiles.setValue(files);
+                });
+            }
+        });
+    }
+
     /** Whether the tree shows the selection of the active profile. */
     boolean isActiveProfileApplied() {
         return profiles.getActive().id.equals(appliedProfileId);
@@ -534,6 +615,7 @@ public class MainViewModel extends AndroidViewModel {
         scanExecutor.shutdownNow();
         metadataExecutor.shutdownNow();
         coverExecutor.shutdownNow();
+        cacheExecutor.shutdownNow();
         mainHandler.removeCallbacksAndMessages(null);
     }
 }

@@ -6,7 +6,6 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.DocumentsContract;
 import android.view.KeyEvent;
 
 import androidx.annotation.NonNull;
@@ -531,7 +530,7 @@ public class PlaybackService extends MediaLibraryService {
             // playback at once; the scan then only brings it up to date.
             final SettableFuture<MediaSession.MediaItemsWithStartPosition> result = SettableFuture.create();
             libraryExecutor.execute(() -> {
-                final List<TreeNode> cached = cachedFiles(profile.id, selection);
+                final List<TreeNode> cached = MainViewModel.loadCachedFiles(PlaybackService.this, profile.id, selection);
                 if (cached != null) {
                     handler.post(() -> result.set(switchToProfile(profile, cached)));
                 }
@@ -549,38 +548,6 @@ public class PlaybackService extends MediaLibraryService {
                 });
             });
             return result;
-        }
-
-        /** The cached files of a profile's selection, or {@code null} if there is no valid cache. Blocking. */
-        @Nullable
-        private List<TreeNode> cachedFiles(final String profileId, final Set<String> selection) {
-            final ProfileStore.CachedPlaylist cached = profiles.getPlaylist(profileId, selection);
-            if (cached == null || cached.uris.isEmpty()) {
-                return null;
-            }
-            final List<Uri> roots = Settings.getRoots(PlaybackService.this);
-            final List<TreeNode> files = new ArrayList<>(cached.uris.size());
-            for (int i = 0; i < cached.uris.size(); i++) {
-                final String uri = cached.uris.get(i);
-                final Uri treeUri = rootOf(roots, uri);
-                if (treeUri == null) {
-                    return null; // base directory removed
-                }
-                final Uri documentUri = Uri.parse(uri);
-                files.add(new TreeNode(treeUri, documentUri, DocumentsContract.getDocumentId(documentUri),
-                        cached.names.get(i), false, null));
-            }
-            return files;
-        }
-
-        @Nullable
-        private Uri rootOf(final List<Uri> roots, final String documentUri) {
-            for (Uri treeUri : roots) {
-                if (documentUri.startsWith(MainViewModel.documentUriPrefix(treeUri))) {
-                    return treeUri;
-                }
-            }
-            return null;
         }
 
         /** Applies the rescanned files to a playlist that was started from the cache, if it is still running. */

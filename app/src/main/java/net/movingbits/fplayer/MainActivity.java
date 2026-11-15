@@ -177,6 +177,10 @@ public class MainActivity extends AppCompatActivity implements TreeAdapter.Liste
         viewModel.getScanDirectory().observe(this, this::renderScanStatus);
         viewModel.getInfoNode().observe(this, this::renderInfo);
         viewModel.getCover().observe(this, c -> renderCover());
+        viewModel.getCachedFilesLoaded().observe(this, files -> {
+            restorePlaybackOnce();
+            updatePlayerUi();
+        });
 
         updatePlayerUi();
     }
@@ -197,8 +201,8 @@ public class MainActivity extends AppCompatActivity implements TreeAdapter.Liste
                 return;
             }
             controller.addListener(playerListener);
+            restorePlaybackOnce();
             if (!Boolean.TRUE.equals(viewModel.isScanning().getValue())) {
-                restorePlaybackOnce();
                 syncPlaylist();
                 revealPlayingFile();
             }
@@ -355,8 +359,8 @@ public class MainActivity extends AppCompatActivity implements TreeAdapter.Liste
         emptyView.setVisibility(empty && !scanning ? View.VISIBLE : View.GONE);
         treeList.setVisibility(empty ? View.GONE : View.VISIBLE);
         renderInfo(viewModel.getInfoNode().getValue());
+        restorePlaybackOnce();
         if (!scanning) {
-            restorePlaybackOnce();
             syncPlaylist();
             revealPlayingFile();
         }
@@ -543,7 +547,8 @@ public class MainActivity extends AppCompatActivity implements TreeAdapter.Liste
         if (controller == null) {
             return;
         }
-        final List<TreeNode> files = viewModel.getSelectedFiles();
+        // a tapped entry has to be found among the tree's own nodes
+        final List<TreeNode> files = start == null ? playableFiles() : viewModel.getSelectedFiles();
         if (files.isEmpty()) {
             Snackbar.make(root, R.string.nothing_selected, Snackbar.LENGTH_SHORT).show();
             return;
@@ -599,16 +604,31 @@ public class MainActivity extends AppCompatActivity implements TreeAdapter.Liste
     }
 
     /**
-     * After the app start, sets up the playlist of the active profile (paused) once the tree is
-     * loaded, unless the service is still playing.
+     * The selected files for a playlist. While the tree is still being scanned, the cached files
+     * of the active profile are used if available; {@link #syncPlaylist()} corrects the playlist
+     * once the scan is finished.
+     */
+    private List<TreeNode> playableFiles() {
+        final List<TreeNode> cached = viewModel.getCachedFiles();
+        return cached != null ? cached : viewModel.getSelectedFiles();
+    }
+
+    /**
+     * After the app start, sets up the playlist of the active profile (paused), unless the service
+     * still has one. Uses the cached files while scanning, otherwise waits for the scanned tree.
      */
     private void restorePlaybackOnce() {
         if (controller == null || viewModel.isPlaybackRestored()) {
             return;
         }
+        final boolean scanning = Boolean.TRUE.equals(viewModel.isScanning().getValue());
+        final List<TreeNode> cached = viewModel.getCachedFiles();
+        if (scanning && cached == null) {
+            return; // no cache (yet): wait for the scan
+        }
         viewModel.setPlaybackRestored();
         if (controller.getMediaItemCount() == 0) {
-            setUpProfilePlaylist(viewModel.getSelectedFiles());
+            setUpProfilePlaylist(cached != null ? cached : viewModel.getSelectedFiles());
         }
     }
 
@@ -777,7 +797,8 @@ public class MainActivity extends AppCompatActivity implements TreeAdapter.Liste
         buttonPlayPause.setContentDescription(playLabel);
         buttonPlayPause.setTooltipText(playLabel);
         // pausing is always possible; starting only if something is selected
-        buttonPlayPause.setEnabled(controller != null && (showPause || viewModel.hasSelection()));
+        buttonPlayPause.setEnabled(controller != null
+                && (showPause || active || viewModel.hasSelection() || viewModel.getCachedFiles() != null));
         buttonPrevious.setEnabled(active);
         buttonRewind.setEnabled(active);
         buttonForward.setEnabled(active);
