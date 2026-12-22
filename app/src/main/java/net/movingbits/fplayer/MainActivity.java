@@ -305,7 +305,7 @@ public class MainActivity extends AppCompatActivity implements TreeAdapter.Liste
                 .show();
     }
 
-    /** Temporary: shows the requests of external controllers, selectable for copying. */
+    /** Temporary: shows the requests of external controllers and playback events, selectable for copying. */
     private void showDiagnostics() {
         final String lines = RemoteDiagnostics.dump();
         final TextView message = new MaterialAlertDialogBuilder(this)

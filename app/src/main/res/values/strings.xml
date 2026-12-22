@@ -62,7 +62,7 @@
     <string name="profile_new">New</string>
     <string name="ok">OK</string>
     <string name="diagnostics">Diagnostics</string>
-    <string name="diagnostics_empty">No requests recorded yet.</string>
+    <string name="diagnostics_empty">Nothing recorded yet.</string>
     <string name="profile_new_title">New profile</string>
     <string name="profile_edit_title">Edit profile</string>
     <string name="profile_name">Name</string>

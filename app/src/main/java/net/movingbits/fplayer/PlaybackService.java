@@ -84,11 +84,13 @@ public class PlaybackService extends MediaLibraryService {
         @Override
         public void run() {
             savePlaybackState();
+            diagnostics.checkProgress();
             handler.postDelayed(this, SAVE_INTERVAL_MS);
         }
     };
 
     private ExoPlayer player;
+    private PlaybackDiagnostics diagnostics;
     private ShufflingPlayer shufflingPlayer;
     private MediaLibrarySession session;
     private ProfileStore profiles;
@@ -99,6 +101,7 @@ public class PlaybackService extends MediaLibraryService {
     @Override
     public void onCreate() {
         super.onCreate();
+        RemoteDiagnostics.init(this);
         profiles = ProfileStore.get(this);
 
         // prefer own extensions (FFmpeg decoders) + add the ASF extractor for WMA files
@@ -118,6 +121,8 @@ public class PlaybackService extends MediaLibraryService {
         player.setShuffleModeEnabled(active.shuffle);
         player.setRepeatMode(active.repeat ? Player.REPEAT_MODE_ALL : Player.REPEAT_MODE_OFF);
         player.addListener(new PlayerListener());
+        diagnostics = new PlaybackDiagnostics(player);
+        player.addAnalyticsListener(diagnostics);
 
         final PendingIntent sessionActivity = PendingIntent.getActivity(this, 0,
                 new Intent(this, MainActivity.class),
