@@ -34,11 +34,15 @@ final class TreeNode {
 
     // files only
     boolean selected;
+    /** Played to the end in the current pass through the playlist. */
+    boolean played;
 
     // directories only: counters for the whole subtree or for this directory only
     int totalFiles;
     int selectedFiles;
     int directFiles;
+    /** Files of the subtree that are selected and marked as played. */
+    int playedFiles;
 
     // metadata (files only), loaded on demand
     boolean metadataLoaded;
@@ -75,6 +79,11 @@ final class TreeNode {
             return CHECK_NONE;
         }
         return selectedFiles == totalFiles ? CHECK_ALL : CHECK_PARTIAL;
+    }
+
+    /** File: selected and already played. Directory: this applies to all of its selected files. */
+    boolean isPlayed() {
+        return directory ? selectedFiles > 0 && playedFiles == selectedFiles : selected && played;
     }
 
     boolean isDescendantOf(final TreeNode ancestor) {

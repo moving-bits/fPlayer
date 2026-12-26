@@ -1,5 +1,6 @@
 package net.movingbits.fplayer;
 
+import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.os.SystemClock;
 import android.view.LayoutInflater;
@@ -90,10 +91,16 @@ final class TreeAdapter extends RecyclerView.Adapter<TreeAdapter.Holder> {
         }
 
         final int checkState = node.getCheckState();
-        setLabel(h.check, checkState == TreeNode.CHECK_ALL ? R.string.deselect : R.string.select);
+        final boolean played = node.isPlayed();
+        // what is still to be played stands out; played and deselected entries are gray
+        final boolean pending = checkState != TreeNode.CHECK_NONE && !played;
+        final int deselectLabel = played ? R.string.deselect_played : R.string.deselect;
+        setLabel(h.check, checkState == TreeNode.CHECK_ALL ? deselectLabel : R.string.select);
+        h.check.setImageTintList(ColorStateList.valueOf(MaterialColors.getColor(h.check,
+                pending ? androidx.appcompat.R.attr.colorPrimary : androidx.appcompat.R.attr.colorControlNormal)));
         switch (checkState) {
             case TreeNode.CHECK_ALL:
-                h.check.setImageResource(R.drawable.ic_check_box);
+                h.check.setImageResource(pending ? R.drawable.ic_check_box_filled : R.drawable.ic_check_box);
                 break;
             case TreeNode.CHECK_PARTIAL:
                 h.check.setImageResource(R.drawable.ic_check_box_indeterminate);

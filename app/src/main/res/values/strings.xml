@@ -18,6 +18,7 @@
     <string name="collapse">Collapse</string>
     <string name="select">Select</string>
     <string name="deselect">Deselect</string>
+    <string name="deselect_played">Deselect (already played)</string>
     <string name="cover">Cover</string>
     <string name="position">Position</string>
     <string name="remove_folder">Remove folder</string>

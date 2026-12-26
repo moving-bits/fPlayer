@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -67,6 +68,8 @@ public class PlaybackService extends MediaLibraryService {
     static final String EXTRA_RESTORE_ORDER = "net.movingbits.fplayer.RESTORE_ORDER";
 
     private static final long SAVE_INTERVAL_MS = 5_000;
+    /** A seek this close to the end counts as skipping the track (ExoPlayer never seeks exactly to the end). */
+    private static final long END_TOLERANCE_MS = 500;
 
     private static final String LIBRARY_ROOT_ID = "root";
     private static final String PROFILE_ITEM_PREFIX = "profile:";
@@ -96,6 +99,10 @@ public class PlaybackService extends MediaLibraryService {
     private ProfileStore profiles;
     /** The active profile when Android Auto was last told about the profile list. */
     private String listedActiveProfileId;
+    /** Whether the end of the current track was reached by skipping instead of playing. */
+    private boolean skippedToEnd;
+    /** Files that failed to play; they must not keep a pass through the playlist from completing. */
+    private final Set<String> unplayable = new HashSet<>();
 
     @OptIn(markerClass = UnstableApi.class)
     @Override
@@ -159,6 +166,25 @@ public class PlaybackService extends MediaLibraryService {
         if (profileId != null) {
             profiles.setPlayback(profileId, item.mediaId, Math.max(0, player.getCurrentPosition()));
         }
+    }
+
+    /**
+     * Marks a track as played unless its end was reached by skipping. Once every track of the
+     * playlist has been played, the pass is complete and all marks are removed.
+     */
+    private void markPlayed(@Nullable final MediaItem item) {
+        final String profileId = profileOf(item);
+        if (profileId == null || skippedToEnd) {
+            return;
+        }
+        final Set<String> played = new HashSet<>(profiles.getPlayed(profileId));
+        played.add(item.mediaId);
+        boolean complete = true;
+        for (int i = 0; i < player.getMediaItemCount() && complete; i++) {
+            final String id = player.getMediaItemAt(i).mediaId;
+            complete = played.contains(id) || unplayable.contains(id);
+        }
+        profiles.setPlayed(profileId, complete ? Collections.emptySet() : played);
     }
 
     private void saveShuffleOrder() {
@@ -301,6 +327,23 @@ public class PlaybackService extends MediaLibraryService {
             }
         }
 
+        @OptIn(markerClass = UnstableApi.class)
+        @Override
+        public void onPositionDiscontinuity(@NonNull final Player.PositionInfo oldPosition,
+                                            @NonNull final Player.PositionInfo newPosition, final int reason) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+                return;
+            }
+            if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                markPlayed(oldPosition.mediaItem);
+            }
+            // "next" on the last track seeks to its end; deselecting the last track also ends the playlist
+            final long duration = player.getDuration();
+            skippedToEnd = reason == Player.DISCONTINUITY_REASON_SEEK
+                    ? duration != C.TIME_UNSET && newPosition.positionMs >= duration - END_TOLERANCE_MS
+                    : reason == Player.DISCONTINUITY_REASON_REMOVE && player.getPlaybackState() == Player.STATE_ENDED;
+        }
+
         @Override
         public void onMediaItemTransition(@Nullable final MediaItem mediaItem, final int reason) {
             savePlaybackState();
@@ -326,6 +369,7 @@ public class PlaybackService extends MediaLibraryService {
                     profiles.setPlayback(profileId, null, 0);
                     profiles.setShuffleOrder(profileId, null);
                 }
+                markPlayed(player.getCurrentMediaItem());
             }
         }
 
@@ -347,6 +391,10 @@ public class PlaybackService extends MediaLibraryService {
         @Override
         public void onPlayerError(@NonNull final PlaybackException error) {
             // skip files that cannot be played
+            final MediaItem failed = player.getCurrentMediaItem();
+            if (failed != null) {
+                unplayable.add(failed.mediaId);
+            }
             if (player.hasNextMediaItem()) {
                 player.seekToNextMediaItem();
                 player.prepare();

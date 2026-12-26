@@ -37,6 +37,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
@@ -173,6 +174,7 @@ public class MainActivity extends AppCompatActivity implements TreeAdapter.Liste
 
         viewModel = new ViewModelProvider(this).get(MainViewModel.class);
         viewModel.getTreeVersion().observe(this, v -> updateTree());
+        profiles.getPlayedVersion().observe(this, v -> viewModel.refreshPlayed());
         viewModel.isScanning().observe(this, v -> updateTree());
         viewModel.getScanDirectory().observe(this, this::renderScanStatus);
         viewModel.getInfoNode().observe(this, this::renderInfo);
@@ -566,6 +568,8 @@ public class MainActivity extends AppCompatActivity implements TreeAdapter.Liste
                     break;
                 }
             }
+            // started by hand: counts as not played until it ends
+            profiles.removePlayed(profiles.getActive().id, Collections.singleton(files.get(startIndex).uri.toString()));
             setUpPlaylist(files, startIndex, 0, false);
         }
         controller.play();

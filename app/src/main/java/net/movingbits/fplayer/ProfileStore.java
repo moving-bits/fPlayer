@@ -5,6 +5,9 @@ import android.content.SharedPreferences;
 import android.util.AtomicFile;
 import android.util.Log;
 
+import androidx.lifecycle.LiveData;
+import androidx.lifecycle.MutableLiveData;
+
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -13,6 +16,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -36,7 +40,7 @@ import org.json.JSONObject;
  * <p>Shared by the UI and the {@link PlaybackService} (same process), so all methods are
  * synchronized. The profiles are stored in one JSON file; the shuffle play order of each profile,
  * which can be large, is kept in a separate file per profile and written in the background, as is
- * the cached playlist (the files the selection resolved to at the last scan).
+ * the cached playlist (the files the selection resolved to at the last scan) and the played files.
  */
 final class ProfileStore {
 
@@ -64,6 +68,7 @@ final class ProfileStore {
     private static final String FILE_NAME = "profiles.json";
     private static final String ORDER_DIR = "profile_orders";
     private static final String PLAYLIST_DIR = "profile_playlists";
+    private static final String PLAYED_DIR = "profile_played";
 
     private static ProfileStore instance;
 
@@ -71,12 +76,18 @@ final class ProfileStore {
     private final AtomicFile file;
     private final File orderDir;
     private final File playlistDir;
+    private final File playedDir;
     private final ExecutorService orderWriter = Executors.newSingleThreadExecutor();
     private final List<Profile> profiles = new ArrayList<>();
     /** Cached shuffle orders by profile id; a missing key means "not loaded yet". */
     private final Map<String, List<String>> orders = new HashMap<>();
     /** Cached playlists by profile id; a missing key means "not loaded yet". */
     private final Map<String, CachedPlaylist> playlists = new HashMap<>();
+    /** Played files by profile id (never modified, only replaced); a missing key means "not loaded yet". */
+    private final Map<String, Set<String>> played = new HashMap<>();
+    /** Incremented on every change of the played files of any profile. */
+    private final MutableLiveData<Integer> playedVersion = new MutableLiveData<>(0);
+    private int playedChanges;
     private String activeId = DEFAULT_ID;
 
     private ProfileStore(final Context context) {
@@ -84,6 +95,7 @@ final class ProfileStore {
         file = new AtomicFile(new File(this.context.getFilesDir(), FILE_NAME));
         orderDir = new File(this.context.getFilesDir(), ORDER_DIR);
         playlistDir = new File(this.context.getFilesDir(), PLAYLIST_DIR);
+        playedDir = new File(this.context.getFilesDir(), PLAYED_DIR);
         load();
     }
 
@@ -171,6 +183,7 @@ final class ProfileStore {
         if (playlist != null) {
             storePlaylist(profile.id, playlist);
         }
+        setPlayed(profile.id, getPlayed(source.id));
         activate(profile.id);
         return profile;
     }
@@ -206,6 +219,7 @@ final class ProfileStore {
         profiles.remove(profile);
         setShuffleOrder(id, null);
         storePlaylist(id, null);
+        storePlayed(id, Collections.emptySet());
         final boolean wasActive = id.equals(activeId);
         if (wasActive) {
             activate(DEFAULT_ID);
@@ -276,6 +290,10 @@ final class ProfileStore {
                 profile.currentFile = null;
                 profile.positionMs = 0;
             }
+            final Set<String> remaining = new HashSet<>(getPlayed(profile.id));
+            if (remaining.removeIf(uri -> uri.startsWith(prefix))) {
+                setPlayed(profile.id, remaining);
+            }
         }
         save();
     }
@@ -309,7 +327,7 @@ final class ProfileStore {
     /** The saved shuffle play order (document URIs), or {@code null} if there is none. */
     synchronized List<String> getShuffleOrder(final String id) {
         if (!orders.containsKey(id)) {
-            orders.put(id, readOrder(id));
+            orders.put(id, readLines(orderFile(id)));
         }
         final List<String> order = orders.get(id);
         return order != null ? Collections.unmodifiableList(order) : null;
@@ -322,41 +340,41 @@ final class ProfileStore {
         }
         orders.put(id, copy);
         final File target = orderFile(id);
-        orderWriter.execute(() -> writeOrder(target, copy));
+        orderWriter.execute(() -> writeLines(target, copy));
     }
 
     private File orderFile(final String id) {
         return new File(orderDir, id + ".txt");
     }
 
-    private List<String> readOrder(final String id) {
-        final File source = orderFile(id);
+    private static List<String> readLines(final File source) {
         if (!source.exists()) {
             return null;
         }
         try (FileInputStream in = new FileInputStream(source)) {
             final String content = new String(readAll(in), StandardCharsets.UTF_8);
-            final List<String> order = new ArrayList<>();
+            final List<String> lines = new ArrayList<>();
             for (String line : content.split("\n")) {
                 if (!line.isEmpty()) {
-                    order.add(line);
+                    lines.add(line);
                 }
             }
-            return order;
+            return lines;
         } catch (IOException e) {
-            Log.w(TAG, "Cannot read shuffle order of " + id, e);
+            Log.w(TAG, "Cannot read " + source, e);
             return null;
         }
     }
 
-    private static void writeOrder(final File target, final List<String> order) {
-        if (order == null) {
+    /** Writes one line per entry; {@code null} deletes the file. */
+    private static void writeLines(final File target, final Collection<String> lines) {
+        if (lines == null) {
             if (target.exists() && !target.delete()) {
                 Log.w(TAG, "Cannot delete " + target);
             }
             return;
         }
-        writeText(target, String.join("\n", order));
+        writeText(target, String.join("\n", lines));
     }
 
     private static void writeText(final File target, final String text) {
@@ -377,6 +395,51 @@ final class ProfileStore {
                 atomic.failWrite(out);
             }
         }
+    }
+
+    // ----- Played files -----
+
+    /** Changes whenever the played files of a profile have changed. */
+    LiveData<Integer> getPlayedVersion() {
+        return playedVersion;
+    }
+
+    /**
+     * Document URIs of the files played to the end in the current pass through the playlist. The
+     * returned set never changes; every modification creates a new one.
+     */
+    synchronized Set<String> getPlayed(final String id) {
+        if (!played.containsKey(id)) {
+            final List<String> lines = readLines(playedFile(id));
+            played.put(id, lines != null ? Collections.unmodifiableSet(new HashSet<>(lines)) : Collections.emptySet());
+        }
+        return played.get(id);
+    }
+
+    synchronized void setPlayed(final String id, final Set<String> uris) {
+        if (find(id) != null && !getPlayed(id).equals(uris)) { // may be deleted meanwhile
+            storePlayed(id, uris);
+        }
+    }
+
+    /** Removes the marks of files that were deselected or started anew. */
+    synchronized void removePlayed(final String id, final Collection<String> uris) {
+        final Set<String> remaining = new HashSet<>(getPlayed(id));
+        uris.forEach(remaining::remove);
+        setPlayed(id, remaining);
+    }
+
+    private void storePlayed(final String id, final Set<String> uris) {
+        final Set<String> copy = Collections.unmodifiableSet(new HashSet<>(uris));
+        played.put(id, copy);
+        final File target = playedFile(id);
+        orderWriter.execute(() -> writeLines(target, copy.isEmpty() ? null : copy));
+        playedChanges++;
+        playedVersion.postValue(playedChanges);
+    }
+
+    private File playedFile(final String id) {
+        return new File(playedDir, id + ".txt");
     }
 
     // ----- Cached playlist -----

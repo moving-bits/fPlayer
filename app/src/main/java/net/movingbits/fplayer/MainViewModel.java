@@ -17,6 +17,7 @@ import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -47,6 +48,8 @@ public class MainViewModel extends AndroidViewModel {
     private boolean revealPlayingPending;
     /** The profile whose selection the tree shows. Android Auto can activate another one. */
     private String appliedProfileId;
+    /** The played files currently marked in the tree. */
+    private Set<String> appliedPlayed = Collections.emptySet();
 
     /** Incremented on every change of structure, selection or expansion state. */
     private final MutableLiveData<Integer> treeVersion = new MutableLiveData<>(0);
@@ -192,12 +195,62 @@ public class MainViewModel extends AndroidViewModel {
     }
 
     private void setSelected(final TreeNode node, final boolean select) {
+        if (!select) {
+            final List<String> playedUris = new ArrayList<>();
+            collectPlayed(node, playedUris);
+            if (!playedUris.isEmpty()) {
+                profiles.removePlayed(appliedProfileId, playedUris);
+            }
+        }
         final int delta = setSelectedRecursive(node, select);
         for (TreeNode p = node.parent; p != null; p = p.parent) {
             p.selectedFiles += delta;
         }
+        applyPlayed();
         saveSelection();
         bumpTreeVersion();
+    }
+
+    private static void collectPlayed(final TreeNode node, final List<String> result) {
+        if (!node.directory) {
+            if (node.played) {
+                result.add(node.uri.toString());
+            }
+            return;
+        }
+        for (TreeNode child : node.children) {
+            collectPlayed(child, result);
+        }
+    }
+
+    /** Updates the marks of the played files after they have changed in the {@link ProfileStore}. */
+    void refreshPlayed() {
+        if (!profiles.getPlayed(appliedProfileId).equals(appliedPlayed)) {
+            applyPlayed();
+            bumpTreeVersion();
+        }
+    }
+
+    /** Marks the played files in the whole tree. Also needed after selection changes (counters). */
+    private void applyPlayed() {
+        appliedPlayed = profiles.getPlayed(appliedProfileId);
+        for (TreeNode root : roots) {
+            markPlayed(root, appliedPlayed);
+        }
+    }
+
+    /** Returns the number of files that are selected and played. */
+    private static int markPlayed(final TreeNode node, final Set<String> playedUris) {
+        if (!node.directory) {
+            node.played = !playedUris.isEmpty() && playedUris.contains(node.uri.toString());
+            return node.isPlayed() ? 1 : 0;
+        }
+        int count = 0;
+        for (TreeNode child : node.children) {
+            count += markPlayed(child, playedUris);
+        }
+        node.playedFiles = count;
+        return count;
     }
 
     /**
@@ -431,6 +484,7 @@ public class MainViewModel extends AndroidViewModel {
             setSelectedRecursive(root, false);
             restoreSelection(root, stored);
         }
+        applyPlayed();
         cachePlaylist();
         bumpTreeVersion();
     }
@@ -593,6 +647,7 @@ public class MainViewModel extends AndroidViewModel {
                 // may already have been removed again while scanning
                 if (Settings.getRoots(getApplication()).contains(treeUri)) {
                     roots.add(root);
+                    applyPlayed();
                 }
                 if (pendingScans == 0) {
                     scanDirectory.setValue(null);

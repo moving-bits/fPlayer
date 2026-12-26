@@ -18,6 +18,7 @@
     <string name="collapse">Zuklappen</string>
     <string name="select">Auswählen</string>
     <string name="deselect">Abwählen</string>
+    <string name="deselect_played">Abwählen (bereits gespielt)</string>
     <string name="cover">Coverbild</string>
     <string name="position">Abspielposition</string>
     <string name="remove_folder">Verzeichnis entfernen</string>
